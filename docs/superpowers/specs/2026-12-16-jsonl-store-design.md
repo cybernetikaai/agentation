@@ -25,7 +25,7 @@ other's running work using only git. The intended flow:
 - Login, hosted sync, or live collaboration.
 - Showing authors, replies or resolved notes in the toolbar.
 - Sharing layout-mode placements as visible pins. They are stored for agents only.
-- Importing notes from an existing SQLite store.
+- Importing a SQLite store. Notes still held in a browser may be uploaded.
 - Fixing single-page-app navigation (upstream issue 228). See Known limits.
 
 It would be a failure if a note were silently lost, or written to another
@@ -70,9 +70,9 @@ The server only adds lines. It never edits, removes or reorders them. The only
 thing that removes lines is the prune command, which a person runs.
 
 ```jsonl
-{"id":"m1x-a","at":"2026-12-16T10:00:00Z","by":"Sam","op":"add","note":{"url":"/pricing","comment":"CTA is too low","element":"button"}}
-{"id":"m1x-a","at":"2026-12-16T11:00:00Z","by":"Alex","op":"update","set":{"status":"resolved","resolvedBy":"agent"}}
-{"id":"m1x-b","at":"2026-12-16T11:05:00Z","by":"Alex","op":"delete"}
+{"id":"n_m1x-a","at":"2026-12-16T10:00:00Z","by":"Sam","op":"add","note":{"url":"/pricing","comment":"CTA is too low","element":"button"}}
+{"id":"n_m1x-a","at":"2026-12-16T11:00:00Z","by":"Alex","op":"update","set":{"status":"resolved","resolvedBy":"agent"}}
+{"id":"n_m1x-b","at":"2026-12-16T11:05:00Z","by":"Alex","op":"delete"}
 ```
 
 - `add` holds the whole note, `update` only the changed fields, `reply` one
@@ -99,11 +99,12 @@ toolbar already handles by creating a session.
 
 ### Notes deleted elsewhere
 
-The toolbar re-uploads local notes that the server lacks. IDs issued by the
-server contain a hyphen; IDs made in the browser are only digits. So an upload
-with a server-style ID that was synced to this page, but is deleted in the file or
-missing from it, was removed by a pull or branch switch. The server answers with that note marked
-`dismissed` and does not write it. The toolbar then drops its local copy.
+The toolbar re-uploads local notes that the server lacks. Note IDs issued by this
+store start with `n_`, which no browser or SQLite ID does. So an uploaded note with
+an `n_` ID that is not open on that page was deleted, pruned, or left behind by a
+branch switch. The server answers with that note marked `dismissed` and writes
+nothing. The toolbar then drops its local copy. Uploads with any other ID,
+including notes left in the browser from SQLite, are added as new notes.
 
 ### Reading, writing, merging
 
@@ -138,8 +139,8 @@ file.
 
 When the port is taken, the server currently logs it and continues, so the agent
 would use whichever project owns the port. In JSONL mode, check that the running
-server uses the same file. If not, exit and suggest another `--port`. Apply the
-same check with `--mcp-only`. The health response identifies the store by a hash,
+server uses the same file. If not, exit and suggest another `--port`. The agent's
+tools make the same check before each call, which also covers `--mcp-only`. The health response identifies the store by a hash,
 not a local path.
 
 ### Toolbar change
