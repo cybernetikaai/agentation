@@ -45,8 +45,11 @@ project's file.
 
 ### Turning it on
 
-`AGENTATION_STORE=jsonl`. The file is `.agentation/annotations.jsonl` at the git
-root, or in the working directory outside git. No path option for now.
+`AGENTATION_STORE=jsonl`. The file is `.agentation/annotations.jsonl` in the
+project root, not the git root (decided by the requester). The project root is the
+nearest folder with a `package.json`, searching up from where the server starts,
+or the starting folder if there is none. In a monorepo, each app therefore has its
+own file. The server logs the full path at startup. No path option for now.
 
 If this mode cannot start, the server exits with a clear error. It never falls
 back to memory. Combining it with an API key (cloud mode) is also an error.
@@ -77,7 +80,7 @@ The server only adds lines. It never edits, removes or reorders them.
   `at` order. Exact duplicate lines have no effect.
 - A deleted note stays deleted, even if another branch edited it later.
 - `url` is stored without its origin (`/pricing`), so ports do not matter.
-- Source paths inside the repo are stored relative to its root.
+- Absolute source paths are stored relative to the project root.
 - `sessionId` and `_syncedTo` are not stored. Events stay in memory.
 - All other note fields are kept, including any SQLite has no column for.
 
@@ -108,8 +111,8 @@ missing from it, was removed by a pull or branch switch. The server answers with
 - If any line is invalid, including conflict markers, fail reads and writes with
   the line number. Never skip the line or write to the file.
 
-The docs recommend this `.gitattributes` line, which the server does not add
-itself: `.agentation/annotations.jsonl merge=union`. It keeps both sides'
+The docs recommend this line in a `.gitattributes` file in the project root, which
+the server does not add itself: `.agentation/annotations.jsonl merge=union`. It keeps both sides'
 additions, which is always correct for this file.
 
 ### One server per project
@@ -150,6 +153,8 @@ pins appear only after a second load of each page.
 - A real `union` merge of two branches, including delete on one and edit on the
   other; conflict markers; deleted notes not returning.
 - Author: env var, git name, neither, and a browser-supplied value.
+- Project root: started in a subfolder, in a monorepo app, and without a
+  `package.json`.
 - Two ports sharing one page, and a port owned by another project.
 - Toolbar shows existing notes on first load.
 - End to end: two clones with separate browser profiles complete the flow above.
