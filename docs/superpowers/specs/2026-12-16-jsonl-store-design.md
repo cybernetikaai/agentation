@@ -17,7 +17,7 @@ other's running work using only git. The intended flow:
 
 - Notes live in one file in the repo that is readable in a PR diff.
 - After a pull, everyone sees the same open notes as pins, whatever port they use.
-- Every note says who wrote it.
+- Every change says who made it, and no change erases an earlier one.
 - The default SQLite store behaves exactly as before.
 
 ## Non-goals
@@ -33,15 +33,13 @@ project's file.
 
 ## Approaches
 
-1. **One file, one line per note (chosen).** Diffs show a note changing state.
-   Notes added in parallel can conflict.
-2. One file, one line per change. Full history, but it keeps growing, the
-   current state is hard to read, and it conflicts in the same way.
-3. One file per author. Parallel additions do not conflict, but resolving a
-   note edits another person's file, and notes are scattered.
-
-Option 1 was recommended. The requester moved on to authorship without
-objecting, so approval of this document also confirms the choice.
+1. One file, one line per note, rewritten in place. Compact, but edits and
+   deletes lose history, and a merge can bring back a deleted note.
+2. **One append-only file, one line per change (chosen by the requester).**
+   Deletes are recorded, history is kept, and merges only combine additions. The
+   file keeps growing, and a note's current state comes from several lines.
+3. One file per author. Parallel additions do not conflict, but notes are
+   scattered across files.
 
 ## Behavior
 
@@ -59,18 +57,34 @@ back to memory. Combining it with an API key (cloud mode) is also an error.
 `git config user.name`. If neither gives a non-blank value, the server exits
 and says how to set one.
 
-The server writes this into the existing `authorId` field on every new note and
-ignores any author sent by the browser. Later edits do not change it. The value
-is committed, so the docs must say it will be visible to anyone with the repo.
+The server writes this as `by` on every line and ignores any author sent by the
+browser. The author of the `add` line becomes the note's existing `authorId`
+field. The value is committed, so the docs must say it will be visible to anyone with the repo.
 
-### The file
+### The file (append-only, decided by the requester)
 
-- One JSON object per line with a stable key order, one line per note.
+The server only adds lines. It never edits, removes or reorders them.
+
+```jsonl
+{"id":"m1x-a","at":"2026-12-16T10:00:00Z","by":"Sam","op":"add","note":{"url":"/pricing","comment":"CTA is too low","element":"button"}}
+{"id":"m1x-a","at":"2026-12-16T11:00:00Z","by":"Alex","op":"update","set":{"status":"resolved","resolvedBy":"agent"}}
+{"id":"m1x-b","at":"2026-12-16T11:05:00Z","by":"Alex","op":"delete"}
+```
+
+- `add` holds the whole note, `update` only the changed fields, `reply` one
+  message, and `delete` nothing more. Every line says who made the change.
+- Current state: start from a note's `add` line, then apply its other lines in
+  `at` order. Exact duplicate lines have no effect.
+- A deleted note stays deleted, even if another branch edited it later.
 - `url` is stored without its origin (`/pricing`), so ports do not matter.
 - Source paths inside the repo are stored relative to its root.
 - `sessionId` and `_syncedTo` are not stored. Events stay in memory.
 - All other note fields are kept, including any SQLite has no column for.
-- Resolving or dismissing updates the line. Deleting removes it.
+
+Delete, resolve and archive map to what exists today. The toolbar's delete and
+Clear both write `delete`, because the server cannot tell them apart. Resolving
+sets `resolved`. Archiving is the existing `dismissed` status, so there is no new
+public status. All three hide the pin and keep the note in the file.
 
 ### Pages instead of sessions
 
@@ -83,21 +97,20 @@ toolbar already handles by creating a session.
 
 The toolbar re-uploads local notes that the server lacks. IDs issued by the
 server contain a hyphen; IDs made in the browser are only digits. So an upload
-with a server-style ID that was synced to this page, but is not in the file, was
-deleted by a pull or branch switch. The server answers with that note marked
+with a server-style ID that was synced to this page, but is deleted in the file or
+missing from it, was removed by a pull or branch switch. The server answers with that note marked
 `dismissed` and does not write it. The toolbar then drops its local copy.
 
 ### Reading, writing, merging
 
 - Before each operation, re-read the file if it changed on disk.
-- Write to a temporary file, then rename it over the original.
+- Append each change as one complete line.
 - If any line is invalid, including conflict markers, fail reads and writes with
-  the line number. Never skip the line or overwrite the file.
-- If an ID appears twice, keep the version with the newest `updatedAt` (or
-  `createdAt`) and combine replies by ID. The next write removes duplicates.
+  the line number. Never skip the line or write to the file.
 
-The docs recommend this line, which the server does not add itself:
-`.agentation/annotations.jsonl merge=union`
+The docs recommend this `.gitattributes` line, which the server does not add
+itself: `.agentation/annotations.jsonl merge=union`. It keeps both sides'
+additions, which is always correct for this file.
 
 ### One server per project
 
@@ -116,11 +129,13 @@ pins appear only after a second load of each page.
 ## Known limits
 
 - GitHub's merge button reportedly ignores `merge=union`, so PRs where both
-  sides changed notes may need a local merge.
-- A union merge can bring back a deleted note if the other branch changed a
-  nearby line. Resolving is safer than deleting.
-- Clear, and "clear after copy", delete every note on the page for everyone.
-  Git can restore notes that were committed.
+  sides added lines may need a local merge.
+- Clear, and "clear after copy", mark every note on the page deleted for
+  everyone. The text stays in the file, but there is no undo in the toolbar.
+- Deleting does not remove a note's text from the file or from git history.
+- The file only grows. There is no compaction for now.
+- Changes are ordered by each machine's clock, so a wrong clock can misorder two
+  edits to the same field.
 - New notes from a pull appear after a page refresh. Resolved ones disappear
   within about ten seconds.
 - After in-app navigation in a single-page app, pins and new notes may belong to
@@ -131,7 +146,9 @@ pins appear only after a second load of each page.
 ## Tests
 
 - Round trip, restart, and a file changed on disk by someone else.
-- Duplicate lines, conflict markers, and deleted notes not returning.
+- Existing bytes never change after any operation.
+- A real `union` merge of two branches, including delete on one and edit on the
+  other; conflict markers; deleted notes not returning.
 - Author: env var, git name, neither, and a browser-supplied value.
 - Two ports sharing one page, and a port owned by another project.
 - Toolbar shows existing notes on first load.
