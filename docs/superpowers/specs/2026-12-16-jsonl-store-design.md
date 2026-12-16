@@ -23,7 +23,9 @@ other's running work using only git. The intended flow:
 ## Non-goals
 
 - Login, hosted sync, or live collaboration.
-- Showing authors, replies or resolved notes in the toolbar.
+- Showing authors, replies or resolved notes in the toolbar, or reopening notes
+  there. A read-only report of all notes is the likely next step.
+- A setup dialog on the page.
 - Sharing layout-mode placements as visible pins. They are stored for agents only.
 - Importing a SQLite store. Notes still held in a browser may be uploaded.
 - Fixing single-page-app navigation (upstream issue 228). See Known limits.
@@ -113,8 +115,8 @@ including notes left in the browser from SQLite, are added as new notes.
 - If any line is invalid, including conflict markers, fail reads and writes with
   the line number. Never skip the line or write to the file.
 
-The docs recommend this line in a `.gitattributes` file in the project root, which
-the server does not add itself: `.agentation/annotations.jsonl merge=union`. It keeps both sides'
+This line belongs in a `.gitattributes` file in the project root. `init` adds it and
+the docs show it; the server never does: `.agentation/annotations.jsonl merge=union`. It keeps both sides'
 additions, which is always correct for this file.
 
 ### Pruning (requested at approval)
@@ -154,6 +156,21 @@ it as `endpoint`. SQLite mode keeps its current addresses.
 - The agent's tools use the named address, so a mismatch fails with the same message.
 - The page keeps rejected notes in the browser and uploads them once the right
   server is running.
+
+### Setup and doctor
+
+`agentation-mcp init` asks `Share notes with your team through git? [y/N]`. No keeps
+today's behavior. Yes:
+
+- registers the server in the project's `.mcp.json` with `AGENTATION_STORE=jsonl`,
+  through `claude mcp add --scope project`, so teammates get it by pulling;
+- adds the merge rule to the project root's `.gitattributes`, once;
+- prints the name notes will be signed with, how to change it, and the endpoint.
+  The name is personal, so it is never written to a shared file.
+
+`agentation-mcp doctor` uses JSONL checks when `AGENTATION_STORE=jsonl` is set in the
+environment or in the project's `.mcp.json`. It reports the notes file, author and
+named endpoint instead of SQLite.
 
 ### Toolbar changes
 
@@ -200,6 +217,7 @@ These are the only changes to the public `agentation` package.
   `package.json`.
 - Two ports sharing one page; a port serving another project, the same project,
   and SQLite mode; scoped and missing project names.
+- Setup: answering yes and no, running it twice, and `doctor` in both modes.
 - Toolbar shows existing notes on first load.
 - End to end: two clones with separate browser profiles complete the flow above.
 

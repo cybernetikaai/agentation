@@ -36,7 +36,7 @@
 |---|---|
 | Create `mcp/src/server/jsonl.ts` | Project lookup, author, parse, replay, store, prune |
 | Modify `mcp/src/server/store.ts` | Select the store |
-| Modify `mcp/src/server/http.ts`, `mcp/src/server/index.ts`, `mcp/src/cli.ts` | Named endpoint, startup checks, prune command |
+| Modify `mcp/src/server/http.ts`, `mcp/src/server/index.ts`, `mcp/src/cli.ts` | Named endpoint, startup checks, prune, init and doctor |
 | Modify `mcp/test/entry.ts`, `mcp/test/store-adapter.ts` | Expose the new code to tests |
 | Modify `package/src/components/page-toolbar-css/index.tsx`, `package/src/utils/sync.ts` | Load existing notes; explain a refused session |
 
@@ -250,7 +250,39 @@
 
 ---
 
-### Task 6: Documentation and the full workflow
+### Task 6: Setup question and doctor
+
+**Files:**
+- Modify: `mcp/src/cli.ts` (`runInit`, `runDoctor`, `doctorEndpoint`)
+- Test: `mcp/test/jsonl-setup.test.cjs`
+
+**Interfaces:**
+- Consumes: `findProjectRoot`, `notesFile`, `projectPath`, `resolveAuthor`, `parseLog`.
+
+- [ ] **Step 1: Write failing tests** that spawn `.test-dist/cli-review.js` in a temporary project named `web`, with `HOME` set to a temporary folder and a fake `claude` script first on `PATH` that records its arguments. Write each answer only after its prompt appears, because readline drops early lines.
+
+  - `init shares through git`: answering yes runs exactly `mcp add agentation --scope project -e AGENTATION_STORE=jsonl -- npx -y agentation-mcp server` from the project root. `.gitattributes` contains `.agentation/annotations.jsonl merge=union`. Output contains the author and `http://localhost:4747/web`.
+  - `init keeps existing attributes`: a `.gitattributes` with no final newline keeps its content, and running init twice adds the rule once.
+  - `init with a custom port` adds `--port 4800` to the command and the endpoint.
+  - `init without an author` still finishes and tells the user to set `AGENTATION_AUTHOR`.
+  - `answering no, or pressing Enter`, runs the same command as today and creates no `.gitattributes`.
+  - `doctor reads .mcp.json`: with the JSONL setting there and no environment variable, output contains the notes file, author and named endpoint, reports the MCP server as configured, and does not mention SQLite.
+  - `doctor reports problems`: a missing author or an invalid line (with its number) is a failure, exit code 1.
+  - `doctor is unchanged in SQLite mode`: output still contains `store.db`.
+
+- [ ] **Step 2: Run `pnpm test` in `mcp/`.** Expected: new tests fail.
+
+- [ ] **Step 3: Implement**
+
+  Ask the question before the port question, as `Share notes with your team through git? [y/N] `. If `claude mcp add` fails, print the command to run by hand, as today, and still do the remaining steps. The optional test server in `init` must start with `AGENTATION_STORE=jsonl`. In `doctor`, an explicit `--http-url` still wins over the named default, and an unreadable `.mcp.json` is a failure.
+
+- [ ] **Step 4: Run `pnpm test` in `mcp/`.** Expected: all pass.
+
+- [ ] **Step 5: Commit** `feat(mcp): set up git-shared notes from init`
+
+---
+
+### Task 7: Documentation and the full workflow
 
 **Files:**
 - Modify: `mcp/README.md`, `package/example/src/app/api/page.tsx` (the `AGENTATION_STORE` row and storage section)
@@ -266,7 +298,7 @@
 
 - [ ] **Step 2: Run `pnpm test` in `mcp/`.** Expected: all pass. Fix the owning task's code if not.
 
-- [ ] **Step 3: Write the docs.** In `mcp/README.md`, add "Sharing notes through git": a project `.mcp.json` example that sets `AGENTATION_STORE` to `jsonl`, the named `endpoint`, what a port conflict looks like, author rules, the `.gitattributes` line, the review workflow, `prune`, and every item in the spec's Known limits. Put the warning about untrusted notes next to the review workflow. Update both `AGENTATION_STORE` tables to list `jsonl`.
+- [ ] **Step 3: Write the docs.** In `mcp/README.md`, add "Sharing notes through git": `init` as the quickest start, a project `.mcp.json` example that sets `AGENTATION_STORE` to `jsonl`, the named `endpoint`, what a port conflict looks like, author rules, the `.gitattributes` line, the review workflow, `prune`, and every item in the spec's Known limits. Put the warning about untrusted notes next to the review workflow. Update both `AGENTATION_STORE` tables to list `jsonl`.
 
 - [ ] **Step 4: Check it in a browser.** Run two copies of a small app on different ports, using the locally built packages and separate browser profiles. Confirm that a note made in one appears as a pin on the first load of the other after a git pull, and that it disappears after being resolved and pulled back. Also start a server for a different project on the same port and confirm the console message, and check whether writing the notes file makes Vite or Tailwind reload the page; document it if so. Save screenshots outside the repo.
 
