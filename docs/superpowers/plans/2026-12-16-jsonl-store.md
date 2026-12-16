@@ -4,7 +4,7 @@
 
 **Goal:** Let people and agents share page notes through git, using an append-only JSONL file written by `agentation-mcp`.
 
-**Architecture:** A pure module parses and replays the log. A new `AFSStore` implementation sits on top of it, chosen by `AGENTATION_STORE=jsonl`. The HTTP server and MCP tools check that they use the same file, and the toolbar loads existing notes when it creates a session.
+**Architecture:** One new file, `jsonl.ts`, holds the log functions and an `AFSStore` built on them, chosen by `AGENTATION_STORE=jsonl`. In that mode the HTTP server answers only under its project's name, so conflicts are reported. The toolbar loads existing notes when it creates a session.
 
 **Tech Stack:** TypeScript, Node >= 20 built-ins, `node:test` (mcp), Vitest (package). No new dependencies.
 
@@ -17,6 +17,7 @@
 - Only `prune` may remove lines. Nothing else edits, removes or reorders them.
 - JSONL mode never falls back to memory. SQLite stays the default and behaves as before.
 - Invalid line: fail with its line number; never skip it or write to the file.
+- JSONL endpoint: `http://localhost:<port>/<package.json name>`; folder name if there is no name.
 - The `agentation` package changes only as described in Task 5.
 - pnpm may not be on PATH; `npx -y pnpm@9` works. Run `mcp` tests with `pnpm test` in `mcp/`, toolbar tests with `pnpm test` in `package/`. Baseline: 52 and 297 passing.
 - End commit messages with the session's attribution trailer.
@@ -33,26 +34,23 @@
 
 | File | Responsibility |
 |---|---|
-| Create `mcp/src/server/jsonl-log.ts` | Entry types, parse, replay, prune calculation. Pure, no I/O |
-| Create `mcp/src/server/jsonl-project.ts` | Project root, file path, author, store ID |
-| Create `mcp/src/server/event-history.ts` | Bounded event history, moved out of `store.ts` |
-| Create `mcp/src/server/jsonl.ts` | The `AFSStore` implementation and `pruneFile` |
-| Modify `mcp/src/server/store.ts` | Select the store; use `event-history.ts` |
-| Modify `mcp/src/server/http.ts`, `mcp.ts`, `mcp/src/cli.ts` | Startup checks, health ID, tool check, prune command |
-| Modify `mcp/test/entry.ts`, `mcp/test/store-adapter.ts` | Expose new modules to tests |
-| Modify `package/src/components/page-toolbar-css/index.tsx` | Load existing notes on session creation |
+| Create `mcp/src/server/jsonl.ts` | Project lookup, author, parse, replay, store, prune |
+| Modify `mcp/src/server/store.ts` | Select the store |
+| Modify `mcp/src/server/http.ts`, `mcp/src/server/index.ts`, `mcp/src/cli.ts` | Named endpoint, startup checks, prune command |
+| Modify `mcp/test/entry.ts`, `mcp/test/store-adapter.ts` | Expose the new code to tests |
+| Modify `package/src/components/page-toolbar-css/index.tsx`, `package/src/utils/sync.ts` | Load existing notes; explain a refused session |
 
 ---
 
 ### Task 1: Log format and project lookup
 
 **Files:**
-- Create: `mcp/src/server/jsonl-log.ts`, `mcp/src/server/jsonl-project.ts`
-- Modify: `mcp/test/entry.ts` (export both modules)
+- Create: `mcp/src/server/jsonl.ts`
+- Modify: `mcp/test/entry.ts` (export it)
 - Test: `mcp/test/jsonl-log.test.cjs`
 
 **Interfaces:**
-- Produces, in `jsonl-log.ts`:
+- Produces:
   ```ts
   type LogEntry = { id: string; at: string; by: string } & (
     | { op: "add"; note: Partial<Annotation> }
@@ -62,12 +60,9 @@
   type LoggedNote = { annotation: Annotation; deleted: boolean; lastAt: string };
   parseLog(text: string): LogEntry[]
   replayLog(entries: LogEntry[]): Map<string, LoggedNote>
-  ```
-- Produces, in `jsonl-project.ts`:
-  ```ts
   findProjectRoot(cwd?: string): string
   notesFile(cwd?: string): string
-  storeId(file: string): string            // first 16 hex chars of SHA-256 of the path
+  projectPath(cwd?: string): string        // "/web", "/@acme/web"; encodeURI applied
   resolveAuthor(cwd?: string): string      // throws if none
   ```
 
@@ -85,13 +80,14 @@
 - [ ] **Step 2: Write failing project tests** (temporary directories, real `git init`)
 
   - Started in `app/src` with `app/package.json` and a root `package.json`: the root is `app`.
+  - `projectPath` is `/web`, `/@acme/web`, and `/my%20app` for a folder `my app` with no `package.json` or no `name`.
   - No `package.json`: the root is the starting folder. Compare real paths, because macOS temp folders are symlinks.
   - `AGENTATION_AUTHOR=" Sam "` gives `"Sam"`. When it is blank, the repo's `user.name` is used.
   - With neither (set `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`), it throws, matching `/AGENTATION_AUTHOR/`.
 
 - [ ] **Step 3: Run `pnpm test` in `mcp/`.** Expected: new tests fail because the exports are missing.
 
-- [ ] **Step 4: Implement both modules**
+- [ ] **Step 4: Implement**
 
   Validate that `id`, `at` (a parseable date) and `by` are present and that each `op` has its own field. Replay by dropping exact duplicate entries, grouping by ID, applying `add` first, then sorting the rest by `at` with ties in file order. Add replies only once per message ID. Resolve the working directory with `realpathSync`. Run git through `execFileSync`, never a shell.
 
@@ -104,23 +100,19 @@
 ### Task 2: The JSONL store
 
 **Files:**
-- Create: `mcp/src/server/event-history.ts`, `mcp/src/server/jsonl.ts`
-- Modify: `mcp/src/server/store.ts`, `mcp/test/entry.ts`
+- Modify: `mcp/src/server/jsonl.ts`, `mcp/src/server/store.ts`
 - Test: `mcp/test/jsonl-store.test.cjs`
 
 **Interfaces:**
 - Consumes: everything Task 1 produces.
 - Produces:
   ```ts
-  createEventHistory(): { add(e: AFSEvent): void; since(sessionId: string, sequence: number): AFSEvent[]; close(): void }
   createJsonlStore(options?: { cwd?: string }): AFSStore
   pageSessionId(url: string): string       // "p_" + base64url(pathname)
   ```
   `getStore()` returns this store when `AGENTATION_STORE` is `jsonl`.
 
-- [ ] **Step 1: Move the event history** out of `createMemoryStore` into `createEventHistory`, keeping its environment variables and limits. Run `pnpm test`; the existing retention tests still pass.
-
-- [ ] **Step 2: Write failing store tests**
+- [ ] **Step 1: Write failing store tests**
 
   Each uses a temporary project with a `package.json` and `AGENTATION_AUTHOR=Sam`.
   - `same page, same session`: URLs `http://localhost:3000/pricing?x=1` and `http://localhost:5173/pricing` give the same session ID. Getting it from a new store instance returns `annotations: []`. Getting `"abc-123"` returns `undefined`.
@@ -139,71 +131,73 @@
   - `deleted notes are hidden` from get, list, pending and session results. `listSessions` returns only pages that have notes.
   - `getStore never falls back`: in a child process with no author, `getStore()` throws.
 
-- [ ] **Step 3: Run `pnpm test` in `mcp/`.** Expected: new tests fail because `createJsonlStore` is missing.
+- [ ] **Step 2: Run `pnpm test` in `mcp/`.** Expected: new tests fail because `createJsonlStore` is missing.
 
-- [ ] **Step 4: Implement the store**
+- [ ] **Step 3: Implement the store**
 
   - Read the file on every operation and replay it only when its text differs from the last read. A missing file is empty.
   - Write with one `appendFileSync` call, creating the folder first. Start with a newline if the file does not end in one.
   - Use `at = max(now, the note's lastAt)`, plus 1 ms when equal.
-  - Emit the same events as the memory store, only after the write succeeds.
+  - Emit the same events as the memory store, only after the write succeeds. `getEventsSince` returns `[]`: the toolbar and agents reload notes when they reconnect.
   - `updateSessionStatus` returns the session with the new status and emits its event, but is not saved. Nothing in the HTTP API calls it.
   - In `store.ts`, handle `jsonl` before the SQLite `try` block and log the file's full path. Import it statically, because it has no native dependency.
 
-- [ ] **Step 5: Run `pnpm test` in `mcp/`.** Expected: all pass.
+- [ ] **Step 4: Run `pnpm test` in `mcp/`.** Expected: all pass.
 
-- [ ] **Step 6: Commit** `feat(mcp): add an append-only JSONL store`
+- [ ] **Step 5: Commit** `feat(mcp): add an append-only JSONL store`
 
 ---
 
-### Task 3: Startup and same-project checks
+### Task 3: Named endpoint and startup checks
 
 **Files:**
-- Modify: `mcp/src/server/http.ts`, `mcp/src/server/mcp.ts`, `mcp/src/cli.ts`, `mcp/src/server/index.ts`, `mcp/test/store-adapter.ts`
+- Modify: `mcp/src/server/http.ts`, `mcp/src/server/index.ts`, `mcp/src/cli.ts`, `mcp/test/store-adapter.ts`
 - Test: `mcp/test/jsonl-server.test.cjs`
 
 **Interfaces:**
-- Consumes: `notesFile`, `storeId`, `getStore`.
-- Produces: `/health` includes `store: string` in JSONL mode only. `assertSameStore(baseUrl: string): Promise<void>`, exported from `jsonl-project.ts`.
+- Consumes: `projectPath`, `getStore`.
+- Produces: in JSONL mode, every existing route (including `/mcp`) under `projectPath()`. `checkProject(baseUrl: string): Promise<"same" | "other" | "none">`, exported from `jsonl.ts`, where `baseUrl` includes the project path.
 
 - [ ] **Step 1: Let the test build use the real store.** In `store-adapter.ts`, use `getStore()` when `AGENTATION_STORE` is `jsonl`, else the disposable SQLite store. Export `getStore`.
 
-- [ ] **Step 2: Write failing tests** that spawn `.test-dist/cli-review.js server` with a temporary project as its working directory
+- [ ] **Step 2: Write failing tests** that spawn `.test-dist/cli-review.js server` with a temporary project named `web` as its working directory
 
-  - `health identifies the store`: `/health` has a 16-character `store` value and does not contain the project path. In SQLite mode there is no `store` key.
+  - `serves its own project`: `/web/health` and `/web/sessions` return 200. Repeat with the name `@acme/web`.
+  - `rejects other projects`: `/admin/sessions`, `/sessions` and `/website/sessions` return 409 with CORS headers, and an error that contains `"web"` and `http://localhost:<port>/web`. Plain `/health` returns 200.
+  - `SQLite addresses are unchanged`: `/sessions` returns 200 in SQLite mode.
+  - `prints its endpoint` to stderr at startup.
   - `exits without an author`: exit code 1 and stderr matching `/AGENTATION_AUTHOR/`.
   - `rejects cloud mode`: with `--api-key x`, exit code 1 and stderr matching `/jsonl/`.
-  - `exits when another project owns the port`: a second project on the same port exits with code 1, with stderr matching `/--port/`. Repeat with a SQLite-mode server as the owner.
-  - `the same project can share the port`: the second process stays running.
-  - `tools refuse another project's server`: `handleTool("agentation_get_all_pending", {})` in JSONL mode, pointed at another project's server, rejects with `/different project/`. Pointed at its own project's server, it succeeds.
+  - `exits when another project has the port`: started as `admin` on `web`'s port, it exits with code 1 and stderr matching `/--port/`. Repeat with `--mcp-only`, and with a SQLite-mode server on the port.
+  - `reports another copy`: a second folder also named `web` stays running, with stderr matching `/another copy/`.
+  - `mcp-only can start first`: with nothing listening, it stays running.
+  - `tools use the named address`: an MCP client connected to the spawned process over stdio calls `agentation_get_all_pending` successfully.
 
 - [ ] **Step 3: Run `pnpm test` in `mcp/`.** Expected: new tests fail.
 
 - [ ] **Step 4: Implement**
 
-  - `startHttpServer`: in JSONL mode, throw if an API key is given, and call `getStore()` before listening. Both command-line entry points print the message and exit with code 1, with no stack trace.
-  - `assertSameStore`: fetch `/health`. If it responds with a different or missing `store`, throw a message that names this project's file and says the server belongs to a different project and to choose another `--port`. If the server cannot be reached, return, so the existing connection errors apply.
-  - On `EADDRINUSE` in JSONL mode, run that check and exit with code 1 if it fails.
-  - `handleTool` runs the check first in JSONL mode.
+  - `startHttpServer`: in JSONL mode, throw if an API key is given, and call `getStore()` before listening. After the CORS check, remove the project prefix from the path before routing, or answer 409. Match on `prefix + "/"`.
+  - Both command-line entry points add the project path to the default `httpUrl`. An explicit `--http-url` is used as given. Startup errors print only the message and exit with code 1.
+  - `checkProject` requests `<baseUrl>/health`: 200 is `same`, any other response is `other`, and no connection is `none`.
+  - Run it on `EADDRINUSE` and for `--mcp-only`. On `other`, print the conflict and exit with code 1. On `same` after `EADDRINUSE`, log the notice about another copy.
 
 - [ ] **Step 5: Run `pnpm test` in `mcp/`.** Expected: all pass.
 
-- [ ] **Step 6: Commit** `feat(mcp): keep JSONL notes in the right project`
-
----
+- [ ] **Step 6: Commit** `feat(mcp): serve JSONL notes under the project name`
 
 ### Task 4: Prune command
 
 **Files:**
-- Modify: `mcp/src/server/jsonl-log.ts`, `mcp/src/server/jsonl.ts`, `mcp/src/cli.ts` (command and help text), `mcp/test/entry.ts`
+- Modify: `mcp/src/server/jsonl.ts`, `mcp/src/cli.ts` (command and help text)
 - Test: `mcp/test/jsonl-prune.test.cjs`
 
 **Interfaces:**
 - Consumes: `parseLog`, `replayLog`, `notesFile`.
 - Produces:
   ```ts
-  pruneLog(text: string, cutoff: number): { text: string; removed: number; kept: number }  // jsonl-log.ts
-  pruneFile(file: string, days: number): { removed: number; kept: number }                 // jsonl.ts
+  pruneLog(text: string, cutoff: number): { text: string; removed: number; kept: number }
+  pruneFile(file: string, days: number): { removed: number; kept: number }
   ```
 
 - [ ] **Step 1: Write failing tests**
@@ -220,7 +214,7 @@
 
 - [ ] **Step 3: Implement**
 
-  A note is removed when it is finished and its `lastAt` is at or before the cutoff. `pruneFile` writes a temporary file in the same folder, re-reads the original, starts again if it changed, then renames. It writes nothing when no lines would be removed. The command prints `Removed N notes, kept M. Review and commit <file>.`
+  A note is removed when it is finished and its `lastAt` is at or before the cutoff. `pruneFile` writes a temporary file in the same folder, re-reads the original, and renames only if it is unchanged; otherwise it throws `The file changed while pruning. Run prune again.` It writes nothing when no lines would be removed. The command prints `Removed N notes, kept M. Review and commit <file>.`
 
 - [ ] **Step 4: Run `pnpm test` in `mcp/`.** Expected: all pass.
 
@@ -231,7 +225,7 @@
 ### Task 5: Show existing notes on first load
 
 **Files:**
-- Modify: `package/src/components/page-toolbar-css/index.tsx` (the `!sessionEstablished` branch of `initSession`)
+- Modify: `package/src/components/page-toolbar-css/index.tsx` (the `!sessionEstablished` branch of `initSession`), `package/src/utils/sync.ts` (`createSession`)
 - Test: `package/src/components/page-toolbar-css/reconnect.test.tsx`
 
 **Interfaces:**
@@ -242,12 +236,13 @@
   - `shows notes already on a new session`: empty `localStorage` and one pending server note give one marker, and the note is in storage.
   - `keeps unsent local notes too`: one unsent local note and one server note are both shown, and the local one is POSTed exactly once.
   - `continues if loading fails`: when the session GET fails, the unsent local note is still POSTed and the toolbar stays connected.
+  - `explains a refused session`: a 409 with `{"error":"Port 4747 is serving \"web\""}` puts that text in a console warning, and the local note stays in storage.
 
-- [ ] **Step 2: Run `pnpm test` in `package/`.** Expected: the first two fail.
+- [ ] **Step 2: Run `pnpm test` in `package/`.** Expected: the first two and the last fail.
 
 - [ ] **Step 3: Implement**
 
-  After `createSession`, fetch the session before uploading anything. On failure, warn and treat it as empty. Set `existingLayoutAnnotations.current` as the join path does. After `Promise.allSettled(syncPromises)`, if any notes were fetched, call `applySessionFeedback([], notes, session.id)`. It must run after the uploads, because it marks every stored note as synced.
+  After `createSession`, fetch the session before uploading anything. On failure, warn and treat it as empty. Set `existingLayoutAnnotations.current` as the join path does. After `Promise.allSettled(syncPromises)`, if any notes were fetched, call `applySessionFeedback([], notes, session.id)`. It must run after the uploads, because it marks every stored note as synced. In `createSession`, add the response's `error` text, if any, to the thrown message.
 
 - [ ] **Step 4: Run `pnpm test` and `pnpm build` in `package/`.** Expected: all pass.
 
@@ -271,9 +266,9 @@
 
 - [ ] **Step 2: Run `pnpm test` in `mcp/`.** Expected: all pass. Fix the owning task's code if not.
 
-- [ ] **Step 3: Write the docs.** In `mcp/README.md`, add "Sharing notes through git": a project `.mcp.json` example that sets `AGENTATION_STORE` to `jsonl`, author rules, the `.gitattributes` line, the review workflow, `prune`, one port per project, and every item in the spec's Known limits. Update both `AGENTATION_STORE` tables to list `jsonl`.
+- [ ] **Step 3: Write the docs.** In `mcp/README.md`, add "Sharing notes through git": a project `.mcp.json` example that sets `AGENTATION_STORE` to `jsonl`, the named `endpoint`, what a port conflict looks like, author rules, the `.gitattributes` line, the review workflow, `prune`, and every item in the spec's Known limits. Put the warning about untrusted notes next to the review workflow. Update both `AGENTATION_STORE` tables to list `jsonl`.
 
-- [ ] **Step 4: Check it in a browser.** Run two copies of a small app on different ports, using the locally built packages and separate browser profiles. Confirm that a note made in one appears as a pin on the first load of the other after a git pull, and that it disappears after being resolved and pulled back. Save screenshots outside the repo.
+- [ ] **Step 4: Check it in a browser.** Run two copies of a small app on different ports, using the locally built packages and separate browser profiles. Confirm that a note made in one appears as a pin on the first load of the other after a git pull, and that it disappears after being resolved and pulled back. Also start a server for a different project on the same port and confirm the console message, and check whether writing the notes file makes Vite or Tailwind reload the page; document it if so. Save screenshots outside the repo.
 
 - [ ] **Step 5: Run everything:** `pnpm test` in `mcp/` and `package/`, then `pnpm build` in both. Expected: all pass.
 

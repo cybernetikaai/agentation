@@ -82,7 +82,7 @@ thing that removes lines is the prune command, which a person runs.
 - A deleted note stays deleted, even if another branch edited it later.
 - `url` is stored without its origin (`/pricing`), so ports do not matter.
 - Absolute source paths are stored relative to the project root.
-- `sessionId` and `_syncedTo` are not stored. Events stay in memory.
+- `sessionId` and `_syncedTo` are not stored. Events are sent live, not saved.
 - All other note fields are kept, including any SQLite has no column for.
 
 Delete, resolve and archive map to what exists today. The toolbar's delete and
@@ -129,25 +129,40 @@ file.
 - It prints how many notes were removed and kept. The result is an ordinary git
   change to review and commit; there is no automatic pruning.
 - It refuses to run on a file with invalid lines. It writes a temporary file and
-  renames it, and starts again if the file changed meanwhile.
+  renames it, or stops and asks to be run again if the file changed meanwhile.
 - A branch that predates the prune can merge back some lines of a pruned note.
   Lines whose note has no `add` line are therefore ignored, not treated as
   invalid, and the next prune removes them.
 - Browsers holding a pruned note drop it, as in "Notes deleted elsewhere".
 
-### One server per project
+### Project names in the endpoint (decided by the requester)
 
-When the port is taken, the server currently logs it and continues, so the agent
-would use whichever project owns the port. In JSONL mode, check that the running
-server uses the same file. If not, exit and suggest another `--port`. The agent's
-tools make the same check before each call, which also covers `--mcp-only`. The health response identifies the store by a hash,
-not a local path.
+In JSONL mode the server answers under its project's name:
+`http://localhost:4747/web`, where `web` is `name` in the project root's
+`package.json`. Scoped names work as they are (`/@acme/web`). Without a name, use
+the folder name. The server prints the full endpoint at startup, and the page uses
+it as `endpoint`. SQLite mode keeps its current addresses.
 
-### Toolbar change
+- A request for anything else gets a 409 saying which project the port serves and
+  how to fix it. Plain `/health` still works, for the `doctor` command.
+- At startup, if the port is serving a different project, or is not in JSONL mode,
+  the server exits with that message. `--mcp-only` makes the same check, but
+  continues if nothing is listening yet.
+- If the port already serves the same name, log that another copy of the project
+  may be running and will receive the notes, then continue as today. Telling clones
+  and worktrees apart is not a goal.
+- The agent's tools use the named address, so a mismatch fails with the same message.
+- The page keeps rejected notes in the browser and uploads them once the right
+  server is running.
 
-After creating a session, fetch its notes and merge them, as rejoining already
-does. This is the only change to the public `agentation` package. Without it,
-pins appear only after a second load of each page.
+### Toolbar changes
+
+1. After creating a session, fetch its notes and merge them, as rejoining already
+   does. Without this, pins appear only after a second load of each page.
+2. When the server refuses to create a session, include its message in the console
+   warning, so a project conflict is explained.
+
+These are the only changes to the public `agentation` package.
 
 ## Known limits
 
@@ -160,8 +175,13 @@ pins appear only after a second load of each page.
   only if they were committed first.
 - Changes are ordered by each machine's clock, so a wrong clock can misorder two
   edits to the same field.
-- New notes from a pull appear after a page refresh. Resolved ones disappear
-  within about ten seconds.
+- New notes from a pull appear, and deleted ones disappear, after a page refresh.
+  Resolved and dismissed ones disappear within about ten seconds.
+- Two projects can run at once only on different ports.
+- Missed events are not replayed after a reconnect (`Last-Event-ID`), and the
+  `?domain=` event filter matches nothing, because the file stores no host names.
+- Notes in someone else's PR are untrusted input to your agent. Read them before
+  letting an agent act on them.
 - After in-app navigation in a single-page app, pins and new notes may belong to
   the previous page until a refresh.
 - Notes include text from the page, so they should not be taken on pages showing
@@ -178,7 +198,8 @@ pins appear only after a second load of each page.
   refused, and a merge that brings back part of a pruned note.
 - Project root: started in a subfolder, in a monorepo app, and without a
   `package.json`.
-- Two ports sharing one page, and a port owned by another project.
+- Two ports sharing one page; a port serving another project, the same project,
+  and SQLite mode; scoped and missing project names.
 - Toolbar shows existing notes on first load.
 - End to end: two clones with separate browser profiles complete the flow above.
 
