@@ -1,6 +1,6 @@
 # Git-shared notes: a JSONL store for agentation-mcp
 
-Status: awaiting approval
+Status: approved 2026-12-16, with the prune command added at approval
 
 ## Why
 
@@ -66,7 +66,8 @@ field. The value is committed, so the docs must say it will be visible to anyone
 
 ### The file (append-only, decided by the requester)
 
-The server only adds lines. It never edits, removes or reorders them.
+The server only adds lines. It never edits, removes or reorders them. The only
+thing that removes lines is the prune command, which a person runs.
 
 ```jsonl
 {"id":"m1x-a","at":"2026-12-16T10:00:00Z","by":"Sam","op":"add","note":{"url":"/pricing","comment":"CTA is too low","element":"button"}}
@@ -115,6 +116,24 @@ The docs recommend this line in a `.gitattributes` file in the project root, whi
 the server does not add itself: `.agentation/annotations.jsonl merge=union`. It keeps both sides'
 additions, which is always correct for this file.
 
+### Pruning (requested at approval)
+
+`agentation-mcp prune [--days 30]` trims old finished notes from the project's
+file.
+
+- A note is removed when it is resolved, dismissed or deleted, and its last change
+  is more than `--days` days old. `--days 0` removes every finished note.
+- All of that note's lines go together. Open notes are never removed, whatever
+  their age, and every remaining line is kept byte for byte, in order.
+- It prints how many notes were removed and kept. The result is an ordinary git
+  change to review and commit; there is no automatic pruning.
+- It refuses to run on a file with invalid lines. It writes a temporary file and
+  renames it, and starts again if the file changed meanwhile.
+- A branch that predates the prune can merge back some lines of a pruned note.
+  Lines whose note has no `add` line are therefore ignored, not treated as
+  invalid, and the next prune removes them.
+- Browsers holding a pruned note drop it, as in "Notes deleted elsewhere".
+
 ### One server per project
 
 When the port is taken, the server currently logs it and continues, so the agent
@@ -136,7 +155,8 @@ pins appear only after a second load of each page.
 - Clear, and "clear after copy", mark every note on the page deleted for
   everyone. The text stays in the file, but there is no undo in the toolbar.
 - Deleting does not remove a note's text from the file or from git history.
-- The file only grows. There is no compaction for now.
+- The file grows until someone runs prune. Pruned notes remain in git history
+  only if they were committed first.
 - Changes are ordered by each machine's clock, so a wrong clock can misorder two
   edits to the same field.
 - New notes from a pull appear after a page refresh. Resolved ones disappear
@@ -153,6 +173,8 @@ pins appear only after a second load of each page.
 - A real `union` merge of two branches, including delete on one and edit on the
   other; conflict markers; deleted notes not returning.
 - Author: env var, git name, neither, and a browser-supplied value.
+- Prune: age cutoff, open notes kept, remaining bytes unchanged, invalid file
+  refused, and a merge that brings back part of a pruned note.
 - Project root: started in a subfolder, in a monorepo app, and without a
   `package.json`.
 - Two ports sharing one page, and a port owned by another project.
